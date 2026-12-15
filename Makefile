@@ -7,7 +7,7 @@ LDLIBS  += -lpthread
 PYTHON  ?= python3
 BUILD   := build
 
-CORE_SRC := src/link.c src/uease.c src/session.c src/image.c
+CORE_SRC := src/link.c src/uease.c src/session.c src/image.c src/backend.c
 SIM_SRC  := src/sim/sim_target.c src/sim/sim_link.c
 RPI_SRC  := src/rpi/gpio.c src/rpi/rpi_common.c src/rpi/link_gpio.c src/rpi/link_spi.c
 TEST_SRC := tests/test_main.c tests/test_link.c tests/test_rpi_gpio.c tests/test_uease.c tests/test_image.c

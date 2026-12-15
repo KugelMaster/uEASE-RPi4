@@ -15,11 +15,9 @@
 #include <strings.h>
 #include <unistd.h>
 
+#include "../backend.h"
 #include "../image.h"
-#include "../link.h"
-#include "../rpi/rpi_link.h"
 #include "../session.h"
-#include "../sim/sim_link.h"
 #include "../uease.h"
 
 #ifndef UEASE_VERSION
@@ -29,10 +27,7 @@
 enum { EXIT_OK = 0, EXIT_FAIL = 1, EXIT_USAGE = 2 };
 
 struct opts {
-	const char *backend;
-	struct rpi_link_cfg rpi;
-	const char *sim_model;
-	const char *sim_flash;
+	struct backend be;
 	uint16_t password[64];
 	unsigned password_words;
 	int id_format;
@@ -77,20 +72,7 @@ static void usage(FILE *f)
 		"  run             reset the target and let it run\n"
 		"\n"
 		"Connection:\n"
-		"  -b, --backend B       gpio (default), spi, sim, simpins\n"
-		"      --reset-pin N     BCM GPIO of RESET_N (default 11)\n"
-		"      --test-pin N      BCM GPIO of TEST (default 10)\n"
-		"      --vpp-pin N       BCM GPIO switching VPP, -1 = none (default 25)\n"
-		"      --vpp-active-low  VPP control is active low\n"
-		"      --led-pin N       activity LED, -1 = none (default)\n"
-		"      --clk-low-ns N    gpio: minimum clock low time (default 100)\n"
-		"      --clk-high-ns N   gpio: minimum clock high time (default 100)\n"
-		"      --no-rt           gpio: no real-time scheduling\n"
-		"      --cpu N           gpio: CPU to run on (default: the last one)\n"
-		"      --spi-dev PATH    spi: device (default /dev/spidev0.0)\n"
-		"      --spi-hz N        spi: clock (default 3000000)\n"
-		"      --sim-model M     sim: ml610411 (default) or newid128k\n"
-		"      --sim-flash FILE  sim: keep the simulated flash in FILE\n"
+		"%s"
 		"      --no-reset        connect without resetting the target\n"
 		"      --id-format F     auto (default), old, new\n"
 		"  -p, --password W,...  unlock with these 16-bit hex words\n"
@@ -109,35 +91,8 @@ static void usage(FILE *f)
 		"      --count N         probe: repeat N times\n"
 		"\n"
 		"  -v, --verbose   -q, --quiet   -h, --help   -V, --version\n"
-		"Numbers may be decimal, 0x hex, or end in k (KiB).\n");
-}
-
-static bool parse_num(const char *s, uint32_t *out)
-{
-	char *end;
-	errno = 0;
-	unsigned long long v = strtoull(s, &end, 0);
-	if (end == s || errno)
-		return false;
-	if (*end == 'k' || *end == 'K') {
-		v *= 1024;
-		end++;
-	}
-	if (*end || v > 0xFFFFFFFFull)
-		return false;
-	*out = (uint32_t)v;
-	return true;
-}
-
-static bool parse_int(const char *s, int *out)
-{
-	char *end;
-	errno = 0;
-	long v = strtol(s, &end, 0);
-	if (end == s || *end || errno || v < -1 || v > 1000000000)
-		return false;
-	*out = (int)v;
-	return true;
+		"Numbers may be decimal, 0x hex, or end in k (KiB).\n",
+		backend_usage);
 }
 
 static bool parse_password(const char *s, struct opts *o)
@@ -159,26 +114,12 @@ static bool parse_password(const char *s, struct opts *o)
 }
 
 enum {
-	O_RESET_PIN = 256, O_TEST_PIN, O_VPP_PIN, O_VPP_LOW, O_LED_PIN, O_CLK_LOW, O_CLK_HIGH, O_NO_RT, O_CPU,
-	O_SPI_DEV, O_SPI_HZ, O_SIM_MODEL, O_SIM_FLASH, O_NO_RESET, O_ID_FORMAT, O_SPACE, O_CHIP_ERASE, O_NO_ERASE,
+	O_NO_RESET = 0x100, O_ID_FORMAT, O_SPACE, O_CHIP_ERASE, O_NO_ERASE,
 	O_NO_VERIFY, O_NO_RUN, O_BLOCK, O_CHIP, O_COUNT,
 };
 
 static const struct option long_opts[] = {
-	{ "backend", required_argument, 0, 'b' },
-	{ "reset-pin", required_argument, 0, O_RESET_PIN },
-	{ "test-pin", required_argument, 0, O_TEST_PIN },
-	{ "vpp-pin", required_argument, 0, O_VPP_PIN },
-	{ "vpp-active-low", no_argument, 0, O_VPP_LOW },
-	{ "led-pin", required_argument, 0, O_LED_PIN },
-	{ "clk-low-ns", required_argument, 0, O_CLK_LOW },
-	{ "clk-high-ns", required_argument, 0, O_CLK_HIGH },
-	{ "no-rt", no_argument, 0, O_NO_RT },
-	{ "cpu", required_argument, 0, O_CPU },
-	{ "spi-dev", required_argument, 0, O_SPI_DEV },
-	{ "spi-hz", required_argument, 0, O_SPI_HZ },
-	{ "sim-model", required_argument, 0, O_SIM_MODEL },
-	{ "sim-flash", required_argument, 0, O_SIM_FLASH },
+	BACKEND_LONG_OPTIONS,
 	{ "no-reset", no_argument, 0, O_NO_RESET },
 	{ "id-format", required_argument, 0, O_ID_FORMAT },
 	{ "password", required_argument, 0, 'p' },
@@ -210,37 +151,12 @@ static int bad_arg(const char *opt, const char *val)
 static int parse_args(int argc, char **argv, struct opts *o)
 {
 	memset(o, 0, sizeof(*o));
-	o->backend = "gpio";
-	rpi_link_cfg_default(&o->rpi);
-	o->sim_model = "ml610411";
+	backend_defaults(&o->be);
 	o->count = 1;
-	int c, n;
+	int c, r;
 	uint32_t u;
-	while ((c = getopt_long(argc, argv, "b:p:s:n:f:vqhV", long_opts, NULL)) != -1) {
+	while ((c = getopt_long(argc, argv, BACKEND_SHORT_OPTIONS "p:s:n:f:vqhV", long_opts, NULL)) != -1) {
 		switch (c) {
-		case 'b': o->backend = optarg; break;
-		case O_RESET_PIN: if (!parse_int(optarg, &o->rpi.pin_reset)) return bad_arg("--reset-pin", optarg); break;
-		case O_TEST_PIN: if (!parse_int(optarg, &o->rpi.pin_test)) return bad_arg("--test-pin", optarg); break;
-		case O_VPP_PIN: if (!parse_int(optarg, &o->rpi.pin_vpp)) return bad_arg("--vpp-pin", optarg); break;
-		case O_LED_PIN: if (!parse_int(optarg, &o->rpi.pin_led)) return bad_arg("--led-pin", optarg); break;
-		case O_VPP_LOW: o->rpi.vpp_active_low = true; break;
-		case O_CLK_LOW:
-			if (!parse_int(optarg, &n) || n < 0) return bad_arg("--clk-low-ns", optarg);
-			o->rpi.timing.low_ns = (unsigned)n;
-			break;
-		case O_CLK_HIGH:
-			if (!parse_int(optarg, &n) || n < 0) return bad_arg("--clk-high-ns", optarg);
-			o->rpi.timing.high_ns = (unsigned)n;
-			break;
-		case O_NO_RT: o->rpi.realtime = false; break;
-		case O_CPU: if (!parse_int(optarg, &o->rpi.cpu)) return bad_arg("--cpu", optarg); break;
-		case O_SPI_DEV: o->rpi.spi_dev = optarg; break;
-		case O_SPI_HZ:
-			if (!parse_num(optarg, &u) || u < 1000) return bad_arg("--spi-hz", optarg);
-			o->rpi.spi_hz = u;
-			break;
-		case O_SIM_MODEL: o->sim_model = optarg; break;
-		case O_SIM_FLASH: o->sim_flash = optarg; break;
 		case O_NO_RESET: o->no_reset = true; break;
 		case O_ID_FORMAT:
 			if (!strcmp(optarg, "auto")) o->id_format = 0;
@@ -250,11 +166,11 @@ static int parse_args(int argc, char **argv, struct opts *o)
 			break;
 		case 'p': if (!parse_password(optarg, o)) return bad_arg("--password", optarg); break;
 		case 's':
-			if (!parse_num(optarg, &o->start) || o->start >= IMAGE_SPACE) return bad_arg("--start", optarg);
+			if (!parse_u32(optarg, &o->start) || o->start >= IMAGE_SPACE) return bad_arg("--start", optarg);
 			o->have_start = true;
 			break;
 		case 'n':
-			if (!parse_num(optarg, &o->size) || !o->size || o->size > IMAGE_SPACE) return bad_arg("--size", optarg);
+			if (!parse_u32(optarg, &o->size) || !o->size || o->size > IMAGE_SPACE) return bad_arg("--size", optarg);
 			o->have_size = true;
 			break;
 		case O_SPACE:
@@ -273,20 +189,28 @@ static int parse_args(int argc, char **argv, struct opts *o)
 		case O_NO_VERIFY: o->no_verify = true; break;
 		case O_NO_RUN: o->no_run = true; break;
 		case O_BLOCK:
-			if (!parse_num(optarg, &u) || u >= IMAGE_SPACE) return bad_arg("--block", optarg);
+			if (!parse_u32(optarg, &u) || u >= IMAGE_SPACE) return bad_arg("--block", optarg);
 			if (o->n_erase_blocks >= 64) return bad_arg("--block", "too many");
 			o->erase_blocks[o->n_erase_blocks++] = u;
 			break;
 		case O_CHIP: o->erase_chip = true; break;
 		case O_COUNT:
-			if (!parse_num(optarg, &u) || !u) return bad_arg("--count", optarg);
+			if (!parse_u32(optarg, &u) || !u) return bad_arg("--count", optarg);
 			o->count = u;
 			break;
 		case 'v': o->verbose++; break;
 		case 'q': o->quiet = true; break;
 		case 'h': usage(stdout); return EXIT_OK;
 		case 'V': printf("uease %s (uEASE firmware 3.21 protocol)\n", UEASE_VERSION); return EXIT_OK;
-		default: usage(stderr); return EXIT_USAGE;
+		default:
+			r = backend_option(&o->be, c, optarg);
+			if (r < 0)
+				return EXIT_USAGE;
+			if (!r) {
+				usage(stderr);
+				return EXIT_USAGE;
+			}
+			break;
 		}
 	}
 	if (o->chip_erase && o->no_erase) {
@@ -300,57 +224,16 @@ static int parse_args(int argc, char **argv, struct opts *o)
 
 struct ctx {
 	struct opts *o;
-	sim_target *sim;
 	ssio_link *link;
 	uease u;
 	struct session s;
 };
 
-static ssio_link *open_link(struct ctx *c)
-{
-	struct opts *o = c->o;
-	char err[256] = "";
-	ssio_link *l = NULL;
-	if (!strcmp(o->backend, "sim") || !strcmp(o->backend, "simpins")) {
-		const struct sim_model *m = sim_model_find(o->sim_model);
-		if (!m) {
-			fprintf(stderr, "uease: unknown simulator model '%s'\n", o->sim_model);
-			return NULL;
-		}
-		c->sim = sim_target_new(m);
-		if (!c->sim)
-			return NULL;
-		if (o->sim_flash && access(o->sim_flash, F_OK) == 0 && sim_target_load_flash(c->sim, o->sim_flash)) {
-			fprintf(stderr, "uease: cannot load %s\n", o->sim_flash);
-			return NULL;
-		}
-		l = !strcmp(o->backend, "sim") ? sim_link_open(c->sim) : simpins_link_open(c->sim, &o->rpi.timing);
-	} else if (!strcmp(o->backend, "gpio")) {
-		l = gpio_link_open(&o->rpi, err, sizeof(err));
-	} else if (!strcmp(o->backend, "spi")) {
-		l = spi_link_open(&o->rpi, err, sizeof(err));
-	} else {
-		fprintf(stderr, "uease: unknown backend '%s' (gpio, spi, sim, simpins)\n", o->backend);
-		return NULL;
-	}
-	if (!l)
-		fprintf(stderr, "uease: %s backend: %s\n", o->backend, err[0] ? err : "cannot open");
-	return l;
-}
-
 static void close_link(struct ctx *c)
 {
-	if (c->link) {
-		g_link = NULL;
-		ssio_close(c->link);
-		c->link = NULL;
-	}
-	if (c->sim) {
-		if (c->o->sim_flash && sim_target_save_flash(c->sim, c->o->sim_flash))
-			fprintf(stderr, "uease: cannot save %s\n", c->o->sim_flash);
-		sim_target_free(c->sim);
-		c->sim = NULL;
-	}
+	g_link = NULL;
+	backend_close(&c->o->be);
+	c->link = NULL;
 }
 
 static int fail(struct ctx *c, const char *what, unsigned rc)
@@ -828,7 +711,7 @@ int main(int argc, char **argv)
 
 	static struct ctx c;
 	c.o = &o;
-	c.link = open_link(&c);
+	c.link = backend_open(&o.be);
 	if (!c.link) {
 		close_link(&c);
 		return EXIT_FAIL;
