@@ -7,14 +7,14 @@ LDLIBS  += -lpthread
 PYTHON  ?= python3
 BUILD   := build
 
-CORE_SRC := src/link.c
+CORE_SRC := src/link.c src/uease.c src/session.c
 SIM_SRC  := src/sim/sim_target.c src/sim/sim_link.c
 RPI_SRC  := src/rpi/gpio.c src/rpi/rpi_common.c src/rpi/link_gpio.c src/rpi/link_spi.c
-TEST_SRC := tests/test_main.c tests/test_link.c tests/test_rpi_gpio.c
+TEST_SRC := tests/test_main.c tests/test_link.c tests/test_rpi_gpio.c tests/test_uease.c
 
 obj = $(patsubst %.c,$(BUILD)/%.o,$(1))
 
-.PHONY: all test clean
+.PHONY: all test test-asan clean
 all: $(BUILD)/run_tests $(BUILD)/bb_trace
 
 $(BUILD)/%.o: %.c
@@ -31,7 +31,12 @@ test: all
 	$(BUILD)/run_tests
 	$(PYTHON) tests/pio_equiv.py $(BUILD)/bb_trace
 
+# The test suite again with AddressSanitizer and UndefinedBehaviorSanitizer.
+SAN := -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all
+test-asan:
+	$(MAKE) BUILD=build-asan CFLAGS="-O1 -g $(SAN)" LDLIBS="-lpthread $(SAN)" test
+
 clean:
-	rm -rf $(BUILD)
+	rm -rf build build-asan
 
 -include $(shell find $(BUILD) -name '*.d' 2>/dev/null)

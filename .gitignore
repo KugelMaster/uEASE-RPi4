@@ -4,6 +4,7 @@
 /graft/
 # Build output
 /build/
+/build-asan/
 *.o
 *.d
 __pycache__/
