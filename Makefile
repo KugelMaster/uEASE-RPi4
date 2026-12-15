@@ -2,7 +2,7 @@
 
 CC      ?= gcc
 CFLAGS  ?= -O2 -g
-CFLAGS  += -std=gnu11 -Wall -Wextra -Wno-unused-parameter -MMD -MP
+override CFLAGS += -std=gnu11 -Wall -Wextra -Wno-unused-parameter -MMD -MP
 LDLIBS  += -lpthread
 PYTHON  ?= python3
 BUILD   := build
