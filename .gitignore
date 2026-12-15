@@ -1,0 +1,9 @@
+# The original RP2040 uEASE repository lives here as a read-only reference.
+/uEASE/
+# Local tool caches
+/graft/
+# Build output
+/build/
+*.o
+*.d
+__pycache__/
